@@ -1,0 +1,84 @@
+name: Check joint geometry reuse snapshots on ARM macOS
+
+on:
+  push:
+    branches: [validation/joint-geometry-f20a177d-arm]
+
+permissions:
+  contents: read
+
+env:
+  BASE: a7f14c51f06c51a5d8ecbe91078b7b74e35ee47d
+  BASE_TREE: 7c0fa020c7c43ed964dfd118e5b19689f58dabde
+  CANDIDATE: f20a177da42296c8ed2d801390a6161fae6fdbc5
+  CANDIDATE_TREE: c79419b2a9ab1ea8d2150659d9dc2623802a0bf7
+  CORPUS: 3ef06590a7a27ed65ca1f1a6e7f7ea4d5c328f1f
+  QUIDDITY_CORPUS: ${{ github.workspace }}/corpus
+  QUIDDITY_CORPUS_REQUIRED: '1'
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '6'
+  RUST_TEST_THREADS: '6'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  snapshots:
+    runs-on: macos-15
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.BASE }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: pzfreo/quiddity-corpus
+          ref: ${{ env.CORPUS }}
+          path: corpus
+          persist-credentials: false
+      - name: Verify the runner, source revisions and corpus
+        id: identify
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BASE_TREE"
+          test "$(git rev-parse "$CANDIDATE^{tree}")" = "$CANDIDATE_TREE"
+          test "$(git -C ../corpus rev-parse HEAD)" = "$CORPUS"
+          git merge-base --is-ancestor "$BASE" "$CANDIDATE"
+          git diff --exit-code "$BASE" "$CANDIDATE" -- Cargo.lock rust-toolchain.toml tests/fixtures/rust-snapshot
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          mkdir -p ../evidence
+          {
+            git rev-parse HEAD 'HEAD^{tree}' "$CANDIDATE" "$CANDIDATE^{tree}"
+            git -C ../corpus rev-parse HEAD
+            sw_vers
+            uname -m
+            rustc -vV
+            cargo -V
+            shasum -a 256 Cargo.lock
+          } | tee ../evidence/environment.log
+      - name: Reproduce the official release snapshots
+        run: |
+          set -euo pipefail
+          cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/baseline.log
+      - name: Reproduce the candidate snapshots
+        if: ${{ !cancelled() && steps.identify.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          git checkout --detach "$CANDIDATE"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$CANDIDATE_TREE"
+          cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/candidate.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && steps.identify.outcome == 'success' }}
+        with:
+          name: strict-snapshot-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
