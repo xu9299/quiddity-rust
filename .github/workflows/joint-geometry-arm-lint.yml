@@ -1,0 +1,55 @@
+name: Complete the unstarted macOS lint job for joint STEP geometry reuse
+on:
+  push:
+    branches: [validation/joint-geometry-f20a177d-arm-lint]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  lint:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: f20a177da42296c8ed2d801390a6161fae6fdbc5
+          persist-credentials: false
+      - name: Verify the checkout and ARM runner
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "f20a177da42296c8ed2d801390a6161fae6fdbc5"
+          test "$(git rev-parse 'HEAD^{tree}')" = "c79419b2a9ab1ea8d2150659d9dc2623802a0bf7"
+          test "$(uname -m)" = "arm64"
+          sw_vers
+      # The toolchain comes from rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # A draft runs fmt and the lints (clippy, feature checks) only; tests wait for ready.
+      - run: python3 -m unittest discover -s .github -p 'test_*.py'
+        if: github.event.pull_request.draft != true
+      - run: python3 -I tools/as_compare/test_score.py
+        if: github.event.pull_request.draft != true
+      - run: python3 -I tools/as_compare/test_score_mfcadpp.py
+        if: github.event.pull_request.draft != true
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --release --locked -- -D warnings
+      # Keep optional Fusion coverage on the existing Linux runner, without another archive
+      # or shard build. cadmpeg's release code generation is too costly to repeat in CI.
+      # Local first feature check: 2.7 minutes at load ~55; budget ~3 added Linux minutes.
+      - run: cargo clippy --workspace --all-targets --release --locked --features f3d -- -D warnings
+        if: runner.os == 'Linux'
+      # One serial Linux binary exercises feature-off goldens and removal, without a
+      # second matrix, archive or shard build. Reuse this runner's release dependencies.
+      - run: cargo test -p haecceity --release --locked --no-default-features --test pmi_write
+        if: runner.os == 'Linux' && github.event.pull_request.draft != true
+      # The library without the command line (and clap), as specify-core's WASM build uses it.
+      - run: cargo check -p quiddity --release --locked --no-default-features --features presentation
+        if: runner.os == 'Linux'
+      # Strict STEP -> PartPmi -> JSON -> PartPmi -> STEP, with no corpus scan.
+      # The workspace archive unifies json-import through quiddity-py (including
+      # the source-presentation binary); keep this strict NIST gate explicit.
+      - run: cargo test -p haecceity --release --locked --features json-import --test pmi_json_roundtrip nist_roundtrip -- --exact
+        if: runner.os == 'Linux' && github.event.pull_request.draft != true
+      # nextest does not run doc-tests.
+      - run: cargo test --doc --workspace --release --locked
+        if: github.event.pull_request.draft != true
