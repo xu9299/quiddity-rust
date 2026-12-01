@@ -4,6 +4,13 @@ All notable changes to quiddity-rust and haecceity. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Alpha 1's gates and their evidence are
 in [docs/alpha1.md](docs/alpha1.md).
 
+## Unreleased
+
+### Changed
+
+- Recognition with evidence reuses the geometry loaded from a STEP file or byte buffer
+  when preparing the recognition view for parts with STEP-selected trims.
+
 ## 0.7.0-rc.7 (2026-11-30)
 
 ### Changed
