@@ -33,6 +33,8 @@ in [docs/alpha1.md](docs/alpha1.md).
 
 ### Changed
 
+- Two-component norms and three-component dot products in `haecceity` use fixed-size arrays
+  for their partial sums, reducing heap allocations during hole pattern recognition.
 - A `description_attribute` describing only removed items is now deleted with them, whoever
   wrote it and whatever its text (`removal::plan`, Replace, Remove); one that also refers to a
   kept item still blocks. This fixes Replace and Remove refused with "description_attribute
