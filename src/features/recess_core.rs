@@ -11,6 +11,7 @@ mod floor_blends;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Mutex;
 
 /// Shared by slot, pocket and refusal discovery. Validity depends on run mode,
 /// so a context reused across strict/degraded queries keeps separate results.
@@ -51,6 +52,71 @@ use crate::kernel::py;
 const LENGTH_TIE_FRAC: f64 = 0.05;
 /// A recess spanning this much of its solid along its length is open, not bounded.
 const SLOT_MAX_SPAN_FRAC: f64 = 0.9;
+
+type WallPrismKey = (usize, [(u64, u64); 3]);
+
+/// Slots, pockets and channels test the same unbroken wall span against the same
+/// solid. The inset is fixed at `COORD_FLOOR`. The run context owns the part and
+/// its coordinate frame, so the solid and the exact six coordinate bits identify
+/// the original geometric question. A full table simply stops retaining new keys.
+#[derive(Default)]
+pub(super) struct WallPrismCache(Mutex<HashMap<WallPrismKey, bool>>);
+
+impl WallPrismCache {
+    const LIMIT: usize = 16_384;
+
+    fn get_or_probe(&self, solid: usize, spans: Spans, probe: impl FnOnce() -> bool) -> bool {
+        let key = (solid, spans.map(|(lo, hi)| (lo.to_bits(), hi.to_bits())));
+        if let Ok(answers) = self.0.lock()
+            && let Some(&answer) = answers.get(&key)
+        {
+            return answer;
+        }
+        let answer = probe();
+        if let Ok(mut answers) = self.0.lock()
+            && answers.len() < Self::LIMIT
+        {
+            answers.insert(key, answer);
+        }
+        answer
+    }
+}
+
+#[cfg(test)]
+mod wall_prism_tests {
+    use super::*;
+
+    #[test]
+    fn answers_are_local_to_the_solid_and_exact_box() {
+        let cache = WallPrismCache::default();
+        let spans = [(0.0, 1.0); 3];
+        assert!(cache.get_or_probe(0, spans, || true));
+        assert!(cache.get_or_probe(0, spans, || panic!("repeated box")));
+        assert!(!cache.get_or_probe(1, spans, || false));
+        let mut shifted = spans;
+        shifted[2].1 = 1.0_f64.next_up();
+        assert!(!cache.get_or_probe(0, shifted, || false));
+        assert!(!cache.get_or_probe(0, shifted, || panic!("repeated refusal")));
+    }
+
+    #[test]
+    fn a_full_table_keeps_evaluating_unseen_boxes() {
+        let cache = WallPrismCache::default();
+        let spans = [(0.0, 1.0); 3];
+        for solid in 0..WallPrismCache::LIMIT {
+            assert!(cache.get_or_probe(solid, spans, || true));
+        }
+        let calls = std::cell::Cell::new(0);
+        for _ in 0..2 {
+            assert!(!cache.get_or_probe(WallPrismCache::LIMIT, spans, || {
+                calls.set(calls.get() + 1);
+                false
+            }));
+        }
+        assert_eq!(calls.get(), 2);
+        assert!(cache.get_or_probe(0, spans, || panic!("retained answer")));
+    }
+}
 
 /// The face-graph reads of one scan, each computed once (`FaceGraph`'s caches): neighbours,
 /// arcs (symmetric, so cached per unordered pair) and smooth regions.
@@ -245,7 +311,9 @@ impl<'c, 'a> Scan<'c, 'a> {
         };
         let mut probe = spans;
         probe[long_axis] = long_span;
-        prism_is_empty(self.ctx, self.solid, &probe, COORD_FLOOR)
+        self.ctx.wall_prisms.get_or_probe(self.solid, probe, || {
+            prism_is_empty(self.ctx, self.solid, &probe, COORD_FLOOR)
+        })
     }
 
     /// Whether a curved region smoothly joining both walls closes either proposed depth end:

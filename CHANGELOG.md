@@ -57,6 +57,8 @@ in [docs/alpha1.md](docs/alpha1.md).
   special case is gone.
 - Two-component norms and three-component dot products in `haecceity` use fixed-size arrays
   for their partial sums, reducing heap allocations during hole pattern recognition.
+- Slot and pocket discovery reuse the result of an emptiness check on the same solid and
+  wall prism within one recognition context (#477).
 
 ### Removed
 

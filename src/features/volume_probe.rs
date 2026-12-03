@@ -12,6 +12,11 @@ pub const PRISM_PROBE_FLOOR: f64 = 1e-6;
 /// Per axis, the `(low, high)` span of a prism.
 pub type Spans = [(f64, f64); 3];
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PRISM_IS_EMPTY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 internal_entry! {
 /// The fraction of the prism, drawn in by *inset* (at most a quarter of each span) on every side,
 /// that *solid*'s material fills (`prism_material_fraction`). `None` for a span
@@ -40,6 +45,8 @@ internal_entry! {
 /// Whether the inset prism holds no material of *solid* at all (`prism_is_empty`): exactly
 /// zero, not within a tolerance. A probe that cannot answer proves nothing, so is not empty.
 pub fn prism_is_empty(ctx: &Context<'_>, solid: usize, spans: &Spans, inset: f64) -> bool {
+    #[cfg(test)]
+    PRISM_IS_EMPTY_CALLS.set(PRISM_IS_EMPTY_CALLS.get() + 1);
     let (size, probe) = inset_prism(spans, inset);
     if size.iter().copied().fold(f64::INFINITY, f64::min) <= PRISM_PROBE_FLOOR {
         return false;

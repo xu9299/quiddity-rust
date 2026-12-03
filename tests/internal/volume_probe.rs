@@ -5,6 +5,25 @@ use quiddity::kernel as haecceity;
 use std::path::Path;
 
 #[test]
+fn pocket_discovery_reuses_the_prisms_checked_by_slots() {
+    use quiddity::features::volume_probe::PRISM_IS_EMPTY_CALLS;
+    use quiddity::features::{pockets, slots};
+
+    let file = super::common::fixtures().join("golden_blind_pockets_and_pocket_patterns.step");
+    let part = haecceity::read_step_file(&file).unwrap();
+    PRISM_IS_EMPTY_CALLS.set(0);
+    let expected = pockets::discover(&Context::new(&part));
+    assert_eq!(expected.len(), 6);
+    assert!(PRISM_IS_EMPTY_CALLS.replace(0) > 0);
+
+    let ctx = Context::new(&part);
+    assert!(slots::discover(&ctx).is_empty());
+    assert!(PRISM_IS_EMPTY_CALLS.replace(0) > 0);
+    assert_eq!(pockets::discover(&ctx), expected);
+    assert_eq!(PRISM_IS_EMPTY_CALLS.get(), 0);
+}
+
+#[test]
 fn bounded_emptiness_matches_complete_volume_on_planar_and_curved_parts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut empty = 0;
