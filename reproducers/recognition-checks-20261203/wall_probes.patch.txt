@@ -1,0 +1,52 @@
+--- a/src/features/mod.rs
++++ b/src/features/mod.rs
+@@ -1085,6 +1085,7 @@
+         "gusset_ribs",
+         discover!("gusset_ribs", gussets::discover(ctx)),
+     );
++    eprintln!("WALL_PHASE slots");
+     let slots = kept(
+         &mut defining,
+         "slots",
+@@ -1101,11 +1102,13 @@
+             })
+             .collect(),
+     );
++    eprintln!("WALL_PHASE pockets");
+     let pocket_occurrences: Vec<_> =
+         discover!("pockets", skip_unproved(part, pockets::discover(ctx)))
+             .into_iter()
+             .filter(|o| !explained(&o.defining))
+             .collect();
++    eprintln!("WALL_PHASE end");
+     let thin_wall_bodies = kept_shared(&mut defining, "thin_wall_bodies", walls);
+     let mut discovery_refusals = BTreeMap::new();
+     // A face the caller's integration budget refused is left out as an unmeasured face is,
+--- a/src/features/recess_core.rs
++++ b/src/features/recess_core.rs
+@@ -245,7 +245,9 @@
+         };
+         let mut probe = spans;
+         probe[long_axis] = long_span;
+-        prism_is_empty(self.ctx, self.solid, &probe, COORD_FLOOR)
++        let answer = prism_is_empty(self.ctx, self.solid, &probe, COORD_FLOOR);
++        eprintln!("WALL_PROBE {} {:?} {}", self.solid, probe.map(|(lo, hi)| [lo.to_bits(), hi.to_bits()]), answer);
++        answer
+     }
+ 
+     /// Whether a curved region smoothly joining both walls closes either proposed depth end:
+diff --git a/examples/wall_probes.rs b/examples/wall_probes.rs
+new file mode 100644
+--- /dev/null
++++ b/examples/wall_probes.rs
+@@ -0,0 +1,10 @@
++//! Trace wall probes during one recognition with evidence.
++#[path = "../src/engine.rs"]
++mod engine;
++pub use engine::*;
++extern crate self as quiddity;
++
++fn main() {
++    let file = std::env::args().nth(1).expect("expected a STEP path");
++    file_api::recognise_with_evidence_file(&file).unwrap();
++}

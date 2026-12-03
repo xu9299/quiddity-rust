@@ -1,0 +1,61 @@
+--- a/src/features/prismatic_through_cuts.rs
++++ b/src/features/prismatic_through_cuts.rs
+@@ -178,7 +178,10 @@
+         }
+     }
+     let core = core?;
+-    if !material_at_most(ctx, owner, &tool, 1e-9) {
++    let started = std::time::Instant::now();
++    let answer = material_at_most(ctx, owner, &tool, 1e-9);
++    eprintln!("AIR {} {}", answer, started.elapsed().as_secs_f64());
++    if !answer {
+         return None;
+     }
+     let mut issuer = BodyRefIssuer::default();
+diff --git a/examples/through_cut_air.rs b/examples/through_cut_air.rs
+new file mode 100644
+--- /dev/null
++++ b/examples/through_cut_air.rs
+@@ -0,0 +1,42 @@
++//! Time discovery on the regression suite's box with a polygonal opening.
++#[path = "../src/engine.rs"]
++mod engine;
++pub use engine::*;
++extern crate self as quiddity;
++#[path = "../tests/internal/prismatic_through_cuts.rs"]
++mod fixture;
++
++fn main() {
++    let mut args = std::env::args().skip(1);
++    let sides = args.next().expect("expected number of sides").parse().unwrap();
++    let blind = match args.next().as_deref() {
++        Some("through") => false,
++        Some("blind") => true,
++        _ => panic!("expected through or blind"),
++    };
++    let angle: f64 = match args.next().as_deref() {
++        Some("base") => 0.0,
++        Some("moved") => 0.37,
++        _ => panic!("expected base or moved"),
++    };
++    let (p, walls, _) = fixture::control(sides, blind);
++    let (s, c) = angle.sin_cos();
++    let matrix = [
++        [c, 0.0, s, 123.456],
++        [s * s, c, -s * c, -78.9],
++        [-s * c, s, c * c, 41.3],
++    ];
++    let part = p.transformed(&matrix).unwrap();
++    let ctx = features::Context::new(&part);
++    let start = std::time::Instant::now();
++    let cuts = features::prismatic_through_cuts::discover(&ctx);
++    let seconds = start.elapsed().as_secs_f64();
++    if blind {
++        assert!(cuts.is_empty());
++    } else {
++        assert_eq!(cuts.len(), 1);
++        assert_eq!(cuts[0].defining, walls);
++        assert_eq!(cuts[0].record.cut.section.boundary.len(), sides);
++    }
++    println!("discovery_seconds={seconds} cuts={}", cuts.len());
++}
