@@ -1,0 +1,78 @@
+name: Wall-prism cache ARM snapshots
+
+on:
+  push:
+    branches: [validation/wall-prism-477-arm26]
+
+permissions:
+  contents: read
+
+env:
+  BASE: 03aa710466ae5ec9eade5ca2215ae4dc610071d2
+  CANDIDATE: b829c68b5152abb4c57fe9e42de3803214f5731f
+  CORPUS: 3ef06590a7a27ed65ca1f1a6e7f7ea4d5c328f1f
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '6'
+  RUST_TEST_THREADS: '6'
+  CARGO_TERM_COLOR: never
+  QUIDDITY_CORPUS: ${{ github.workspace }}/corpus
+  QUIDDITY_CORPUS_REQUIRED: '1'
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  review:
+    name: ARM macOS strict snapshots
+    runs-on: macos-26
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: pzfreo/quiddity-corpus
+          ref: ${{ env.CORPUS }}
+          path: corpus
+          persist-credentials: false
+      - name: Verify source, corpus and toolchain
+        run: |
+          mkdir -p ../evidence/verified
+          rustup toolchain install 1.99.1 --profile minimal --component clippy --component rustfmt
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^{tree})" = 02840e2ab1ba718172c394d4ed996cb14a835d74
+          test "$(git -C ../corpus rev-parse HEAD)" = "$CORPUS"
+          git diff --exit-code "$BASE" HEAD -- Cargo.lock tests/fixtures
+          { git log -1 --format=fuller; git rev-parse HEAD^{tree}; git -C ../corpus rev-parse HEAD; uname -a; rustc -vV; cargo -V; } | tee ../evidence/environment.log
+          if [[ "$RUNNER_OS" == macOS ]]; then test "$(uname -m)" = arm64; sw_vers | tee -a ../evidence/environment.log; fi
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: source -> ../target
+          shared-key: wall-prism-477-rust-1991
+      - name: Reproduce upstream snapshots
+        if: runner.os == 'macOS'
+        run: |
+          git checkout --detach "$BASE"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/base-strict.log
+      - name: Reproduce candidate snapshots
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          git checkout --detach "$CANDIDATE"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          cargo test -p quiddity --lib --release --locked regression_tests::volume_probe::pocket_discovery_reuses_the_prisms_checked_by_slots 2>&1 | tee ../evidence/wall-prism.log
+          cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/candidate-strict.log
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: review-${{ runner.os }}
+          path: evidence/
+          retention-days: 30
