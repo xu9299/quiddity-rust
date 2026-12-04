@@ -1,0 +1,95 @@
+name: Circular face pattern release candidate integration
+
+on:
+  push:
+    branches: [validation/circular-face-groups-74150993]
+
+permissions:
+  contents: read
+
+env:
+  BASE: 370dc469fd19980f34989b6e70ba08c64901d09c
+  CANDIDATE: 741509935b5558e90c7ca2a17e360c94db835224
+  CORPUS: 3ef06590a7a27ed65ca1f1a6e7f7ea4d5c328f1f
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '6'
+  RUST_TEST_THREADS: '6'
+  CARGO_TERM_COLOR: never
+  QUIDDITY_CORPUS: ${{ github.workspace }}/corpus
+  QUIDDITY_CORPUS_REQUIRED: '1'
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  review:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: Linux workspace and corpus
+          - os: macos-15
+            name: ARM macOS strict snapshots
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: pzfreo/quiddity-corpus
+          ref: ${{ env.CORPUS }}
+          path: corpus
+          persist-credentials: false
+      - name: Verify source, corpus and toolchain
+        run: |
+          mkdir -p ../evidence/verified
+          rustup toolchain install 1.99.1 --profile minimal --component clippy --component rustfmt
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse HEAD^2)" = "$BASE"
+          test "$(git rev-parse HEAD^1)" = 5649904463eb7769f0c0bd7eb24436e6470acc49
+          test "$(git rev-parse HEAD^{tree})" = 44c38854ce9a4be5ac66b232093067a9915ffbcd
+          test "$(git -C ../corpus rev-parse HEAD)" = "$CORPUS"
+          git diff --exit-code "$BASE" HEAD -- Cargo.lock tests/fixtures
+          { git log -1 --format=fuller; git rev-parse HEAD^{tree}; git -C ../corpus rev-parse HEAD; uname -a; rustc -vV; cargo -V; } | tee ../evidence/environment.log
+          if [[ "$RUNNER_OS" == macOS ]]; then test "$(uname -m)" = arm64; sw_vers | tee -a ../evidence/environment.log; fi
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: source -> ../target
+          shared-key: wall-prism-477-rust-1991
+      - name: Formatting and lint
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all --check 2>&1 | tee ../evidence/fmt.log
+          cargo clippy --workspace --all-targets --release --locked -- -D warnings 2>&1 | tee ../evidence/clippy.log
+      - name: Complete workspace with the pinned corpus
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          QUIDDITY_SNAPSHOT_VERIFY_DIR: ${{ github.workspace }}/evidence/verified
+        run: |
+          cargo test --workspace --release --locked --no-fail-fast 2>&1 | tee ../evidence/workspace.log
+      - name: Verify snapshot coverage
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo run -p snapshot-tool --release --locked -- --check --coverage-only --verify-dir ../evidence/verified 2>&1 | tee ../evidence/coverage.log
+      - name: Reproduce candidate snapshots
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          git checkout --detach "$CANDIDATE"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          cargo test -p quiddity --lib --release --locked regression_tests::shared_analysis::circular_face_groups_are_discovered_once_per_analysis 2>&1 | tee ../evidence/pattern-groups.log
+          cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/candidate-strict.log
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: review-${{ runner.os }}
+          path: evidence/
+          retention-days: 30
