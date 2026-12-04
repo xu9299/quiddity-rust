@@ -1,0 +1,149 @@
+name: Circular face pattern evidence review
+
+on:
+  push:
+    branches: [validation/circular-face-groups-56499044]
+
+permissions:
+  contents: read
+
+env:
+  BASE: 43c61fd09ccf47f913a1e760cbc9742ed9b157cb
+  CANDIDATE: 5649904463eb7769f0c0bd7eb24436e6470acc49
+  CORPUS: 3ef06590a7a27ed65ca1f1a6e7f7ea4d5c328f1f
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '6'
+  RUST_TEST_THREADS: '6'
+  CARGO_TERM_COLOR: never
+  QUIDDITY_CORPUS: ${{ github.workspace }}/corpus
+  QUIDDITY_CORPUS_REQUIRED: '1'
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  review:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: Linux workspace and corpus
+          - os: macos-15
+            name: ARM macOS strict snapshots
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: pzfreo/quiddity-corpus
+          ref: ${{ env.CORPUS }}
+          path: corpus
+          persist-credentials: false
+      - name: Verify source, corpus and toolchain
+        run: |
+          mkdir -p ../evidence/verified
+          rustup toolchain install 1.99.1 --profile minimal --component clippy --component rustfmt
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^{tree})" = ea51b48dfd0be099980b5beda204ae444a9a44c5
+          test "$(git -C ../corpus rev-parse HEAD)" = "$CORPUS"
+          git diff --exit-code "$BASE" HEAD -- Cargo.lock tests/fixtures
+          { git log -1 --format=fuller; git rev-parse HEAD^{tree}; git -C ../corpus rev-parse HEAD; uname -a; rustc -vV; cargo -V; } | tee ../evidence/environment.log
+          if [[ "$RUNNER_OS" == macOS ]]; then test "$(uname -m)" = arm64; sw_vers | tee -a ../evidence/environment.log; fi
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: source -> ../target
+          shared-key: wall-prism-477-rust-1991
+      - name: Formatting and lint
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all --check 2>&1 | tee ../evidence/fmt.log
+          cargo clippy --workspace --all-targets --release --locked -- -D warnings 2>&1 | tee ../evidence/clippy.log
+      - name: Complete workspace with the pinned corpus
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          QUIDDITY_SNAPSHOT_VERIFY_DIR: ${{ github.workspace }}/evidence/verified
+        run: |
+          # Corpus tests distribute their cases across cores internally.
+          cargo test --workspace --release --locked --no-fail-fast -- --test-threads=1 2>&1 | tee ../evidence/workspace.log
+      - name: Verify snapshot coverage
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo run -p snapshot-tool --release --locked -- --check --coverage-only --verify-dir ../evidence/verified 2>&1 | tee ../evidence/coverage.log
+      - name: Reproduce upstream snapshots
+        if: runner.os == 'macOS'
+        run: |
+          git checkout --detach "$BASE"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/base-strict.log
+      - name: Reproduce candidate snapshots
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          git checkout --detach "$CANDIDATE"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          cargo test -p quiddity --lib --release --locked regression_tests::shared_analysis::circular_face_groups_are_discovered_once_per_analysis 2>&1 | tee ../evidence/pattern-groups.log
+          cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/candidate-strict.log
+          test -z "$(git status --porcelain)"
+      - name: Measure joint discovery instructions
+        if: runner.os == 'Linux' && success()
+        run: |
+          set -euo pipefail
+          export HAECCEITY_THREADS=1
+          mkdir -p ../evidence/instructions
+          if ! command -v valgrind >/dev/null; then
+            sudo apt-get -qq update
+            sudo apt-get -qq install valgrind
+          fi
+          valgrind --version | tee ../evidence/instructions/tool.txt
+          cat > "$RUNNER_TEMP/patterns.rs" <<'RS'
+          use std::io::Write;
+          fn main() {
+              let file = std::env::args().nth(1).unwrap();
+              let json = quiddity::file_api::recognise_with_evidence_file(&file).unwrap();
+              std::io::stdout().write_all(json.as_bytes()).unwrap();
+          }
+          RS
+          for revision in base candidate; do
+            if [[ $revision == base ]]; then ref=$BASE; else ref=$CANDIDATE; fi
+            git checkout --quiet --detach "$ref"
+            test "$(git rev-parse HEAD)" = "$ref"
+            cargo build -p quiddity --release --locked --lib
+            rustc --edition=2024 -C opt-level=3 -L "dependency=$CARGO_TARGET_DIR/release/deps" \
+              --extern "quiddity=$CARGO_TARGET_DIR/release/libquiddity.rlib" "$RUNNER_TEMP/patterns.rs" -o "$RUNNER_TEMP/$revision"
+            sha256sum "$RUNNER_TEMP/$revision" >> ../evidence/instructions/binaries.txt
+          done
+          printf 'fixture\tround\trevision\tIr\n' > ../evidence/instructions/counts.tsv
+          for file in spindle_flats golden_repeating_radial_profile; do
+            for round in 1 2 3; do
+              if [[ $round == 2 ]]; then order=(candidate base); else order=(base candidate); fi
+              for revision in "${order[@]}"; do
+                stats="$RUNNER_TEMP/$file-$round-$revision.cg"
+                json="$RUNNER_TEMP/$file-$revision.json"
+                valgrind --tool=callgrind --cache-sim=no --branch-sim=no --callgrind-out-file="$stats" \
+                  "$RUNNER_TEMP/$revision" "tests/fixtures/$file.step" > "$json"
+                grep -qx 'events: Ir' "$stats"
+                count=$(awk '/^summary:/ {print $2}' "$stats")
+                test "$count" -gt 0
+                printf '%s\t%s\t%s\t%s\n' "$file" "$round" "$revision" "$count" >> ../evidence/instructions/counts.tsv
+              done
+              cmp "$RUNNER_TEMP/$file-base.json" "$RUNNER_TEMP/$file-candidate.json"
+            done
+            sha256sum "$RUNNER_TEMP/$file-candidate.json" >> ../evidence/instructions/outputs.txt
+          done
+          cat ../evidence/instructions/counts.tsv
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: review-${{ runner.os }}
+          path: evidence/
+          retention-days: 30
