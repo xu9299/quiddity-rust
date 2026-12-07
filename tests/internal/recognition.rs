@@ -1204,6 +1204,77 @@ fn recognition_carries_section_recesses() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+#[test]
+fn coaxial_chamber_keeps_its_skin_and_both_openings() {
+    let path = common::fixtures().join("taper_bore_chamber.step.gz");
+    let (output, _) = serve::recognise_file(path.to_str().unwrap()).unwrap();
+    let rows: Vec<_> = output
+        .document
+        .records
+        .iter()
+        .filter(|r| r.family == "interior_voids")
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = rows[0];
+    assert_eq!(row.record_type, "InteriorVoid");
+    assert_eq!(row.faces, [5, 6, 7]);
+    assert_eq!(row.parameters["openings"], serde_json::json!([[3], [4]]));
+}
+
+#[test]
+fn coaxial_chamber_below_the_widening_ratio_has_one_measured_refusal() {
+    // Same profile as taper_bore_chamber, with a radius of 4.5 behind 3.78 throats.
+    let part = super::face_grooves::revolve(
+        &[
+            (20., 0.),
+            (20., 50.),
+            (3.78, 50.),
+            (3.78, 40.),
+            (4.5, 30.),
+            (4.5, 20.),
+            (3.78, 10.),
+            (3.78, 0.),
+        ],
+        &[],
+    );
+    assert!(part.solid_is_valid(0));
+    let rec = correspondence::caller_space_recognise(&part);
+    let doc = recognition::document(&rec, part.faces.len());
+    let rows: Vec<_> = doc
+        .records
+        .iter()
+        .filter(|r| r.family == "interior_voids")
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = rows[0];
+    assert_eq!(row.record_type, "InteriorVoidRefusal");
+    assert_eq!(row.faces, [3, 4, 5]);
+    assert_eq!(row.parameters["openings"], serde_json::json!([[2], [6]]));
+    assert_eq!(row.parameters["enclosed_samples"], 124);
+    assert_eq!(row.parameters["reason"], "widening_behind_throat_unproved");
+}
+
+#[test]
+fn coaxial_chamber_requires_clearance_between_its_mouths() {
+    // The radius ratio is 8:5, but there is only 3 mm between the throat planes.
+    let part = super::face_grooves::revolve(
+        &[
+            (20., 0.),
+            (20., 50.),
+            (5., 50.),
+            (5., 26.5),
+            (8., 25.5),
+            (8., 24.5),
+            (5., 23.5),
+            (5., 0.),
+        ],
+        &[],
+    );
+    assert!(part.solid_is_valid(0));
+    let rec = correspondence::caller_space_recognise(&part);
+    assert!(rec.features.interior_voids.is_empty());
+}
+
 /// A sampling refusal retains the cavity's source anatomy and volume estimate in the public
 /// document, without turning an unproved widening into a fingerprinted feature.
 #[test]
@@ -1214,6 +1285,14 @@ fn a_void_without_a_proved_throat_retains_its_measurements() {
     };
     let part = quiddity::read_step_file(&dir.join("mfcadpp_regressions/11512.step")).unwrap();
     let rec = correspondence::caller_space_recognise(&part);
+    let mut skins: Vec<_> = rec
+        .features
+        .interior_void_refusals
+        .iter()
+        .map(|r| &r.candidate.void_faces[..])
+        .collect();
+    skins.sort();
+    assert_eq!(skins, [&[30, 31][..], &[33, 34][..]]);
     let refused = rec
         .features
         .interior_void_refusals

@@ -95,7 +95,7 @@ pub(super) fn append(ctx: &Context<'_>, features: &mut Features) {
 }
 
 /// Each edge on a complete circular interface must lead to the same next face.
-fn across(part: &Part, rim: &Ring, previous: &BTreeSet<usize>) -> Option<usize> {
+pub(super) fn across(part: &Part, rim: &Ring, previous: &BTreeSet<usize>) -> Option<usize> {
     let mut owner = None;
     for &edge in &rim.edges {
         let outside: Vec<_> = part.edge_faces()[edge]
@@ -114,7 +114,7 @@ fn across(part: &Part, rim: &Ring, previous: &BTreeSet<usize>) -> Option<usize> 
 
 /// A complete surface-of-revolution band has exactly two whole circular rims and a seam
 /// used twice in opposite senses. No extra opening, interrupted wall or partial arc passes.
-fn other_rim(part: &Part, face: usize, incoming: &Ring, axis: V3) -> Option<Ring> {
+pub(super) fn other_rim(part: &Part, face: usize, incoming: &Ring, axis: V3) -> Option<Ring> {
     let [lp] = &part.faces[face].loops[..] else {
         return None;
     };

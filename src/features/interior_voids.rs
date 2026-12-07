@@ -2,6 +2,8 @@
 //! inside a solid, found by sampling the solid on a grid of lines cast through the exact B-rep,
 //! then traced to the original faces that bound it and the faces through which it opens.
 
+mod chamber;
+
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 use serde::Serialize;
@@ -26,6 +28,7 @@ const AXES: [V3; 6] = [
 const CELLS_ON_LONGEST_AXIS: f64 = 64.0;
 /// Fewer cells cannot establish a three-dimensional region.
 const MIN_COMPONENT_SPAN: i64 = 3;
+const WIDENING_RATIO: f64 = 1.5;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
@@ -111,6 +114,20 @@ pub struct InteriorVoidRefusal {
 pub(super) struct Analysis {
     pub accepted: Vec<Occurrence<InteriorVoid>>,
     pub refusals: Vec<InteriorVoidRefusal>,
+}
+
+fn distinct_refusals(refusals: &mut Vec<InteriorVoidRefusal>) {
+    refusals.sort_by(|a, b| {
+        let (a, b) = (&a.candidate, &b.candidate);
+        (&a.void_faces, a.enclosed_samples, a.body_index).cmp(&(
+            &b.void_faces,
+            b.enclosed_samples,
+            b.body_index,
+        ))
+    });
+    // In one body the skin determines the openings, and the component size
+    // determines the volume at its fixed grid pitch. Compare the full record.
+    refusals.dedup();
 }
 
 /// Keep the grid's historical record slots, replacing sampled sealed skins in place.
@@ -407,7 +424,7 @@ fn expanded_components(grid: &Grid) -> BTreeSet<usize> {
                 .map(|c| widest.get(c).copied().unwrap_or(0))
                 .max()
                 .unwrap_or(0);
-            core > 0 && (throat == 0 || core as f64 >= 1.5 * throat as f64)
+            core > 0 && (throat == 0 || core as f64 >= WIDENING_RATIO * throat as f64)
         })
         .map(|(i, _)| i)
         .collect()
@@ -688,7 +705,7 @@ pub(super) fn analyse(ctx: &Context<'_>) -> Analysis {
                 .count();
             if spheres < 2 && !record.openings.is_empty() {
                 let wide = expanded.get_or_insert_with(|| expanded_components(&grid));
-                if !wide.contains(&index) {
+                if !wide.contains(&index) && chamber::proved(ctx, &record).is_none() {
                     refusals.push(InteriorVoidRefusal {
                         candidate: record,
                         reason: "widening_behind_throat_unproved",
@@ -705,13 +722,7 @@ pub(super) fn analyse(ctx: &Context<'_>) -> Analysis {
             });
         }
     }
-    refusals.sort_by(|a, b| {
-        a.candidate.void_faces.cmp(&b.candidate.void_faces).then(
-            a.candidate
-                .enclosed_samples
-                .cmp(&b.candidate.enclosed_samples),
-        )
-    });
+    distinct_refusals(&mut refusals);
     with_sealed_shells(
         Analysis {
             accepted: out,
@@ -724,6 +735,28 @@ pub(super) fn analyse(ctx: &Context<'_>) -> Analysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unequal_component_measurements_of_one_skin_remain_distinct() {
+        let refusal = |samples| InteriorVoidRefusal {
+            candidate: InteriorVoid {
+                body_index: 0,
+                body_key: None,
+                void_faces: vec![5, 6, 7],
+                openings: vec![vec![3], vec![4]],
+                estimated_volume: samples as f64,
+                volume_method: "six_axis_grid",
+                grid_pitch: 1.0,
+                enclosed_samples: samples,
+                air_samples: 500,
+                cylinder: None,
+            },
+            reason: "widening_behind_throat_unproved",
+        };
+        let mut rows = vec![refusal(124), refusal(125), refusal(124)];
+        distinct_refusals(&mut rows);
+        assert_eq!(rows, [refusal(124), refusal(125)]);
+    }
 
     #[test]
     fn sampled_void_ids_survive_sealed_replacements_and_new_shells() {
