@@ -2002,8 +2002,9 @@ impl Part {
                     return Some((q, velocity));
                 }
                 let point = ed.curve.value(t);
-                // On a collapsed B-spline side, where the other parameter is undetermined,
-                // Newton cannot leave the seed; it starts a little inside instead.
+                // On a collapsed side Newton cannot leave the seed, so start a little
+                // inside. A short transverse tangent alone is not a collapsed side:
+                // a regular, slowly parameterised rim still needs its own seam seed.
                 let seed = match surface {
                     Surface::Freeform { surface: s, .. } => {
                         let (u0, u1, v0, v1) = s.domain();
@@ -2013,9 +2014,9 @@ impl Part {
                         let inward = |x: f64, lo: f64, hi: f64| {
                             x + 1e-3 * (hi - lo) * if x - lo < hi - x { 1.0 } else { -1.0 }
                         };
-                        if b <= 1e-6 * a.max(b) {
+                        if collapsed.0.is_some() && b <= 1e-6 * a.max(b) {
                             (inward(u, u0, u1), v)
-                        } else if a <= 1e-6 * a.max(b) {
+                        } else if collapsed.1.is_some() && a <= 1e-6 * a.max(b) {
                             (u, inward(v, v0, v1))
                         } else {
                             (u, v)

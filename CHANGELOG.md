@@ -68,6 +68,8 @@ in [docs/alpha1.md](docs/alpha1.md).
 
 ### Fixed
 
+- A trimmed face can now keep its area and moments at a slowly parameterised regular
+  B-spline rim. All four base quadrants of the reparameterised revolution cone are measured.
 - A planar volume probe (a box, a straight-sided prism or an all-planar solid) no longer splits
   each slice where the planes of two faces meet outside either face. A many-sided blind pocket's
   cavity check sampled ~28,000 lines per slice, nearly all at such points; the 194-sided

@@ -137,6 +137,53 @@ fn mass_keeps_the_prescribed_orientation() {
 }
 
 #[test]
+fn a_slow_quartic_radius_keeps_all_four_trimmed_quarter_disks() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/revolution_cone.step.gz");
+    let source = String::from_utf8(
+        haecceity::step::decode_step_file_bytes(&path, std::fs::read(&path).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let old = "#26 = B_SPLINE_CURVE_WITH_KNOTS('',1,(#24,#25),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);";
+    assert_eq!(source.matches(old).count(), 1);
+    // Move just one pole of a straight quartic. The rim stays regular, even
+    // when its radial parameter speed is tiny compared with the angular speed.
+    for y in ["2.25", "2.9999992847442627"] {
+        let curve = format!(
+            "#26 = B_SPLINE_CURVE_WITH_KNOTS('',4,(#24,#135,#136,#137,#25),.UNSPECIFIED.,.F.,.F.,(5,5),(0.,1.),.UNSPECIFIED.);\n\
+             #135 = CARTESIAN_POINT('',(0.,0.75,0.));\n\
+             #136 = CARTESIAN_POINT('',(0.,1.5,0.));\n\
+             #137 = CARTESIAN_POINT('',(0.,{y},0.));"
+        );
+        let step = source.replace(old, &curve);
+        for placement in [IDENTITY, motion()] {
+            let part = haecceity::step::read_step_placed(step.as_bytes(), &placement).unwrap();
+            let translation = placement.map(|row| row[3]);
+            let axis = placement.map(|row| row[0]);
+            let (volume, area) = part.solid_mass(0).unwrap();
+            close("cone volume", volume, 12.0 * PI);
+            close("cone area", area, 24.0 * PI);
+            let (_, centroid) = part.volume_centroid().unwrap();
+            assert!(geom::dist(centroid, geom::add(translation, axis)) < 1e-9);
+            for face in 0..4 {
+                let m = part.face_moments(face).unwrap();
+                close("quarter area", m.area, 9.0 * PI / 4.0);
+                let offset = geom::sub(m.centroid, translation);
+                assert!(geom::dot(offset, axis).abs() < 1e-9);
+                for k in [1, 2] {
+                    close(
+                        "quarter centroid coordinate",
+                        geom::dot(offset, placement.map(|row| row[k])).abs(),
+                        4.0 / PI,
+                    );
+                }
+                assert!(geom::dist(m.area_vector, geom::scale(axis, -m.area)) < 1e-9);
+            }
+        }
+    }
+}
+
+#[test]
 fn radial_line_disk_and_far_side_annulus_have_analytic_signed_flux() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/revolution_line_shaft.step.gz");
