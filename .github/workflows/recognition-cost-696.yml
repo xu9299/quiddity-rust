@@ -92,7 +92,8 @@ jobs:
           )
       - name: Directed regression on ARM
         if: runner.os == 'macOS'
-        run: cargo test -p quiddity --lib --release --locked -- sparse_planar_floor_readings_match_direct_discovery section_recess_geometry::tests:: section_recess_cache:: 2>&1 | tee ../evidence/directed.log
+        run: |
+          cargo test -p quiddity --lib --release --locked -- sparse_planar_floor_readings_match_direct_discovery section_recess_geometry::tests:: section_recess_cache:: 2>&1 | tee ../evidence/directed.log
       - name: Strict candidate snapshot reproduction
         if: runner.os == 'macOS' && !cancelled()
         run: |
