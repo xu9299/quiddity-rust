@@ -1,0 +1,106 @@
+name: Validate recognition performance fixes
+
+on:
+  push:
+    branches: [validation/recognition-cost-696]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recognition-performance-696-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BASE: 0573e30ca36d4c9f07b6b64b7d5d6f4aa59c1847
+  CANDIDATE: 89529104b54b95b2f1ec364b219317cd684eb562
+  CORPUS: ee224ef9ab925be3da8f3d0685c9d1fbfb246955
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '6'
+  RUST_TEST_THREADS: '6'
+  CARGO_TERM_COLOR: never
+  QUIDDITY_CORPUS: ${{ github.workspace }}/corpus
+  QUIDDITY_CORPUS_REQUIRED: '1'
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  review:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: Linux workspace and corpus
+          - os: macos-15
+            name: ARM macOS strict snapshots
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: pzfreo/quiddity-corpus
+          ref: ${{ env.CORPUS }}
+          path: corpus
+          persist-credentials: false
+      - name: Verify source, corpus and toolchain
+        run: |
+          mkdir -p ../evidence/verified
+          rustup toolchain install 1.99.1 --profile minimal --component clippy --component rustfmt
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git -C ../corpus rev-parse HEAD)" = "$CORPUS"
+          git diff --exit-code "$BASE" HEAD -- Cargo.lock tests/fixtures
+          { git log -1 --format=fuller; git rev-parse 'HEAD^{tree}'; git -C ../corpus rev-parse HEAD; uname -a; rustc -vV; cargo -V; echo "$RUNNER_OS $RUNNER_ARCH ${{ matrix.os }}"; } | tee ../evidence/environment.log
+          if [[ "$RUNNER_OS" == macOS ]]; then test "$(uname -m)" = arm64; sw_vers | tee -a ../evidence/environment.log; fi
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: source -> ../target
+          shared-key: quiddity-geometry-review-1991
+      - name: Formatting and Clippy
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all --check 2>&1 | tee ../evidence/fmt.log
+          cargo clippy --workspace --all-targets --release --locked -- -D warnings 2>&1 | tee ../evidence/clippy.log
+      - name: Complete workspace and pinned corpus
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          QUIDDITY_SNAPSHOT_VERIFY_DIR: ${{ github.workspace }}/evidence/verified
+        run: cargo test --workspace --release --locked --no-fail-fast 2>&1 | tee ../evidence/workspace.log
+      - name: Check snapshot coverage
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo run -p snapshot-tool --release --locked -- --check --coverage-only --verify-dir ../evidence/verified 2>&1 | tee ../evidence/coverage.log
+      - name: Strict upstream snapshot reproduction
+        if: runner.os == 'macOS'
+        run: |
+          git worktree add --detach ../baseline "$BASE"
+          (
+            cd ../baseline
+            test "$(git rev-parse HEAD)" = "$BASE"
+            cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/base-strict.log
+            test -z "$(git status --porcelain)"
+          )
+      - name: Directed regression on ARM
+        if: runner.os == 'macOS'
+        run: cargo test -p quiddity --lib --release --locked -- sparse_planar_floor_readings_match_direct_discovery section_recess_geometry::tests:: section_recess_cache:: 2>&1 | tee ../evidence/directed.log
+      - name: Strict candidate snapshot reproduction
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/candidate-strict.log
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: evidence-696-${{ runner.os }}-${{ github.run_attempt }}
+          path: evidence/
+          retention-days: 30
