@@ -84,6 +84,20 @@ fn require_corpus() {
     }
 }
 
+#[test]
+fn sparse_planar_floor_readings_match_direct_discovery() {
+    let part = read_step_file(&common::fixtures().join("pocket_plain.step")).unwrap();
+    let ctx = Context::new(&part);
+    let surfaces = EffectiveFaces::new(&ctx);
+    let (found, readings) = candidates_and_floor_readings(&ctx, &surfaces);
+    // A non-planar wall comes before a floor with a reading, so its face number
+    // cannot be used as an index into the filtered vector.
+    assert!(readings.iter().enumerate().any(|(i, (face, row))| {
+        *face > i && row.iter().any(|reading| matches!(reading, Ok(Some(_))))
+    }));
+    assert_eq!(found.unwrap(), candidates(&ctx, &surfaces).unwrap());
+}
+
 /// On every corpus part and named fixture, discovery keeps each candidate's claims and numbering,
 /// and the floor readings are of the planar faces, in order, each once.
 #[test]

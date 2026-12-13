@@ -1689,11 +1689,11 @@ pub fn candidates_and_floor_readings(
         .map(|node| (node, floor_readings(ctx, node)))
         .collect();
     let found = candidates_reading(ctx, surfaces, |floor| {
-        let [obround, polygonal, mixed] = &readings
-            .iter()
-            .find(|(node, _)| *node == floor)
-            .expect("every planar face was read")
-            .1;
+        // Filtering the face range preserves order but leaves gaps at non-planar faces.
+        let index = readings
+            .binary_search_by_key(&floor, |(node, _)| *node)
+            .expect("every planar face was read");
+        let [obround, polygonal, mixed] = &readings[index].1;
         preferred(
             obround.clone().expect("the obround reader never refuses"),
             || polygonal.clone(),
