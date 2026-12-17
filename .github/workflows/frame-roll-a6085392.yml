@@ -1,0 +1,119 @@
+name: Validate frame roll projection bounds
+
+on:
+  push:
+    branches: [validation/frame-roll-a6085392]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frame-roll-a6085392-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BASE: 422e7ce917889ee469679190cfe3b793b143750e
+  CANDIDATE: a6085392ab2d43da1aa7ea4f18abd226d07bd966
+  CORPUS: ee224ef9ab925be3da8f3d0685c9d1fbfb246955
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '6'
+  RUST_TEST_THREADS: '6'
+  CARGO_TERM_COLOR: never
+  QUIDDITY_CORPUS: ${{ github.workspace }}/corpus
+  QUIDDITY_CORPUS_REQUIRED: '1'
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  review:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: Linux workspace and corpus
+          - os: macos-15
+            name: ARM macOS strict snapshots
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: pzfreo/quiddity-corpus
+          ref: ${{ env.CORPUS }}
+          path: corpus
+          persist-credentials: false
+      - name: Verify source, corpus and toolchain
+        run: |
+          mkdir -p ../evidence/verified
+          rustup toolchain install 1.99.1 --profile minimal --component clippy --component rustfmt
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse HEAD^{tree})" = "dc6e2acd16db1fef04616f093d3741607a986cf4"
+          git diff --check "$BASE" HEAD
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git -C ../corpus rev-parse HEAD)" = "$CORPUS"
+          git diff --exit-code "$BASE" HEAD -- Cargo.lock tests/fixtures
+          { git log -1 --format=fuller; git rev-parse 'HEAD^{tree}'; git -C ../corpus rev-parse HEAD; uname -a; rustc -vV; cargo -V; echo "$RUNNER_OS $RUNNER_ARCH ${{ matrix.os }}"; } | tee ../evidence/environment.log
+          echo "$ImageOS $ImageVersion" | tee -a ../evidence/environment.log
+          if [[ "$RUNNER_OS" == macOS ]]; then test "$(uname -m)" = arm64; sw_vers | tee -a ../evidence/environment.log; fi
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: source -> ../target
+          shared-key: quiddity-geometry-review-1991
+      - name: Formatting and Clippy
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all --check 2>&1 | tee ../evidence/fmt.log
+          cargo clippy --workspace --all-targets --release --locked -- -D warnings 2>&1 | tee ../evidence/clippy.log
+      - name: Complete workspace and pinned corpus
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          QUIDDITY_SNAPSHOT_VERIFY_DIR: ${{ github.workspace }}/evidence/verified
+        run: cargo test --workspace --release --locked --no-fail-fast 2>&1 | tee ../evidence/workspace.log
+      - name: Check snapshot coverage
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo run -p snapshot-tool --release --locked -- --check --coverage-only --verify-dir ../evidence/verified 2>&1 | tee ../evidence/coverage.log
+      - name: Strict upstream snapshot reproduction
+        if: runner.os == 'macOS'
+        run: |
+          if [[ "$ImageOS $ImageVersion" == "macos15 20261215.0602.1" ]] && [[ "$(sw_vers -buildVersion)" == "24H241" ]]; then
+            echo "Identical pinned base verified on the same image and toolchain in https://github.com/xu9299/quiddity-rust/actions/runs/50005490048/job/154141845993" | tee ../evidence/base-reuse.log
+            exit 0
+          fi
+          git switch --detach "$BASE"
+          trap 'git switch --detach "$CANDIDATE"' EXIT
+          (
+            test "$(git rev-parse HEAD)" = "$BASE"
+            cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/base-strict.log
+            test -z "$(git status --porcelain)"
+          )
+      - name: Directed regression on ARM
+        if: runner.os == 'macOS'
+        run: |
+          cargo test -p quiddity --lib --release --locked -- engine::frames:: regression_tests::frames:: 2>&1 | tee ../evidence/directed.log
+          grep -Eq "[1-9][0-9]* passed; 0 failed" ../evidence/directed.log
+          grep -q "frames_are_equivariant" ../evidence/directed.log
+          grep -q "tightest_roll_keeps_plates_and_sheets_on_their_outline" ../evidence/directed.log
+          grep -q "projected_blocks_match_the_sample_envelope" ../evidence/directed.log
+      - name: Strict candidate snapshot reproduction
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/candidate-strict.log
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: frame-roll-a6085392-${{ runner.os }}-${{ github.run_attempt }}
+          path: evidence/
+          retention-days: 30
