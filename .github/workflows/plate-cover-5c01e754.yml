@@ -1,0 +1,119 @@
+name: Validate plate coverage rejection
+
+on:
+  push:
+    branches: [validation/plate-cover-5c01e754]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plate-cover-5c01e754-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BASE: 2207b55806f03d93e83875803dc78727d127a9f8
+  CANDIDATE: 5c01e754bdac6a1066c00bebb9201753a3578a6f
+  CORPUS: ee224ef9ab925be3da8f3d0685c9d1fbfb246955
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '6'
+  RUST_TEST_THREADS: '6'
+  CARGO_TERM_COLOR: never
+  QUIDDITY_CORPUS: ${{ github.workspace }}/corpus
+  QUIDDITY_CORPUS_REQUIRED: '1'
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  review:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: Linux workspace and corpus
+          - os: macos-15
+            name: ARM macOS strict snapshots
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: pzfreo/quiddity-corpus
+          ref: ${{ env.CORPUS }}
+          path: corpus
+          persist-credentials: false
+      - name: Verify source, corpus and toolchain
+        run: |
+          mkdir -p ../evidence/verified
+          rustup toolchain install 1.99.1 --profile minimal --component clippy --component rustfmt
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse HEAD^{tree})" = "8f1530a3e289cf0ab5821ecea2a836cec6eda514"
+          git diff --check "$BASE" HEAD
+          test "$(git show -s --format='%an <%ae>' HEAD)" = "$(git show -s --format='%cn <%ce>' HEAD)"
+          test "$(git show -s --format='%(trailers:key=Signed-off-by,valueonly)' HEAD)" = "$(git show -s --format='%an <%ae>' HEAD)"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git -C ../corpus rev-parse HEAD)" = "$CORPUS"
+          git diff --exit-code "$BASE" HEAD -- Cargo.lock tests/fixtures
+          { git log -1 --format=fuller; git rev-parse 'HEAD^{tree}'; git -C ../corpus rev-parse HEAD; uname -a; rustc -vV; cargo -V; echo "$RUNNER_OS $RUNNER_ARCH ${{ matrix.os }}"; } | tee ../evidence/environment.log
+          echo "$ImageOS $ImageVersion" | tee -a ../evidence/environment.log
+          if [[ "$RUNNER_OS" == macOS ]]; then test "$(uname -m)" = arm64; sw_vers | tee -a ../evidence/environment.log; fi
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: source -> ../target
+          shared-key: quiddity-geometry-review-1991
+      - name: Formatting and Clippy
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all --check 2>&1 | tee ../evidence/fmt.log
+          cargo clippy --workspace --all-targets --release --locked -- -D warnings 2>&1 | tee ../evidence/clippy.log
+      - name: Check the library without the CLI
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo check -p quiddity --release --locked --no-default-features --features presentation 2>&1 | tee ../evidence/presentation.log
+      - name: Complete workspace and pinned corpus
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          QUIDDITY_SNAPSHOT_VERIFY_DIR: ${{ github.workspace }}/evidence/verified
+        run: cargo test --workspace --release --locked --no-fail-fast 2>&1 | tee ../evidence/workspace.log
+      - name: Check snapshot coverage
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo run -p snapshot-tool --release --locked -- --check --coverage-only --verify-dir ../evidence/verified 2>&1 | tee ../evidence/coverage.log
+      - name: Strict upstream snapshot reproduction
+        if: runner.os == 'macOS'
+        run: |
+          git switch --detach "$BASE"
+          trap 'git switch --detach "$CANDIDATE"' EXIT
+          (
+            test "$(git rev-parse HEAD)" = "$BASE"
+            cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/base-strict.log
+            test -z "$(git status --porcelain)"
+          )
+      - name: Directed regression on ARM
+        if: runner.os == 'macOS'
+        run: |
+          cargo test -p quiddity --lib --release --locked -- engine::features::plates:: regression_tests::edge_trimming:: plate_thickness_survives_a_fractional_publication_grid_translation tightest_roll_keeps_plates_and_sheets_on_their_outline 2>&1 | tee ../evidence/directed.log
+          grep -Eq "[1-9][0-9]* passed; 0 failed" ../evidence/directed.log
+          grep -q "whole_round_can_rule_out_coverage" ../evidence/directed.log
+          grep -q "projected_round_strips_restore_plate_coverage_and_centres" ../evidence/directed.log
+      - name: Strict candidate snapshot reproduction
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          cargo run -p snapshot-tool --release --locked -- --check 2>&1 | tee ../evidence/candidate-strict.log
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: plate-cover-5c01e754-${{ runner.os }}-${{ github.run_attempt }}
+          path: evidence/
+          retention-days: 30
