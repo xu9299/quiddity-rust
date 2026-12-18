@@ -1267,7 +1267,12 @@ fn inventory_in_with(
     let risers = kept(&mut defining, "risers", found_risers);
     let step_levels = kept(&mut defining, "step_levels", step_level_occurrences);
     let void_analysis = discover!("interior_voids", interior_voids::analyse(ctx));
+    let _ = *plates::BASE;
+    let previous = plates::PROJECTIONS.load(std::sync::atomic::Ordering::Relaxed);
+    let start = std::time::Instant::now();
     let plate_occurrences = discover!("plates", plates::discover(ctx, &Default::default()));
+    let elapsed = start.elapsed().as_nanos();
+    eprintln!("plate_stage {elapsed} {}", plates::PROJECTIONS.load(std::sync::atomic::Ordering::Relaxed) - previous);
     let channel_occurrences = discover!("channels", skip_unproved(part, channels::discover(ctx)));
     let notches = discover!(
         "rectangular_through_notches",

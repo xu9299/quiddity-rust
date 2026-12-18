@@ -29,6 +29,10 @@ const TOL: f64 = 0.5;
 /// Directions agreeing to nine decimal places of a degree are one direction.
 const ORIENTED_ANGLE_DIGITS: usize = 9;
 
+pub(super) static BASE: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var("PC_MODE").unwrap() == "0");
+pub(super) static PROJECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// A recognised thin slab. `axis` is the thickness axis, `lo`/`hi` its bounding coordinates
 /// along it, and `u`/`v` the area-weighted centre of its two supporting skins (including
 /// projected convex edge treatments) on the other two axes.
@@ -250,14 +254,23 @@ fn proposals(
             continue;
         }
         let threshold = opts.min_area_frac * cross;
+        let baseline = *BASE;
+        let coverage = |g: &Group, sign| {
+            if baseline {
+                policy::clears_threshold(g.area, threshold)
+                    || policy::clears_threshold(trimmed_coverage(ctx, g, i, sign).0.area, threshold)
+            } else {
+                covers(ctx, g, threshold)
+            }
+        };
         let mut events: Vec<(f64, i8, &Group)> = negative
             .iter()
-            .filter(|(_, g)| covers(ctx, g, threshold))
+            .filter(|(_, g)| coverage(g, -1.0))
             .map(|(c, g)| (c.0, -1, g))
             .chain(
                 positive
                     .iter()
-                    .filter(|(_, g)| covers(ctx, g, threshold))
+                    .filter(|(_, g)| coverage(g, 1.0))
                     .map(|(c, g)| (c.0, 1, g)),
             )
             .collect();
@@ -429,6 +442,7 @@ pub(super) fn measure_skin(ctx: &Context<'_>, face: usize) -> Option<Skin> {
                 ctx.surface_moments(g)
                     .map(|m| (geom::dot(m.area_vector, normal), m.centroid))
             } else {
+                PROJECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 part.face_projected_moments(g, normal)
             };
             let Some((area, centre)) = projected else {

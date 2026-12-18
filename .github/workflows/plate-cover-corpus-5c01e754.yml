@@ -1,0 +1,75 @@
+name: Measure plate coverage on the pinned corpus
+on:
+  push:
+    branches: [validation/plate-cover-corpus-5c01e754]
+permissions:
+  contents: read
+env:
+  BASE: 2207b55806f03d93e83875803dc78727d127a9f8
+  CANDIDATE: 5c01e754bdac6a1066c00bebb9201753a3578a6f
+  CORPUS: ee224ef9ab925be3da8f3d0685c9d1fbfb246955
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '6'
+  CARGO_TERM_COLOR: never
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  RUST_TEST_THREADS: '1'
+  HAECCEITY_THREADS: '1'
+  RAYON_NUM_THREADS: '1'
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+jobs:
+  survey:
+    name: Paired recognition on 181 upstream inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: pzfreo/quiddity-corpus
+          ref: ${{ env.CORPUS }}
+          path: corpus
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9
+        with:
+          enable-cache: false
+      - name: Verify toolchain, versions and scope
+        run: |
+          mkdir -p ../evidence
+          cp -R .github/plate-survey ../driver
+          rustup toolchain install 1.99.1 --profile minimal
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C ../corpus rev-parse HEAD)" = "$CORPUS"
+          git diff --check "$BASE" HEAD
+          { git log -3 --format=fuller; git -C ../corpus rev-parse HEAD; uname -a; lscpu; rustc -vV; cargo -V; uv --version; echo "$RUNNER_ARCH $ImageOS $ImageVersion"; } | tee ../evidence/environment.log
+          git diff "$CANDIDATE" HEAD -- src > ../evidence/counters.patch
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: source -> ../target
+          shared-key: quiddity-geometry-review-1991
+          save-if: 'false'
+      - name: Build the original and candidate libraries plus an instrumented counter
+        id: builds
+        run: uv run --no-project --python /usr/bin/python3 ../driver/build.py
+      - name: Count calls and evaluations with the separate counter
+        run: uv run --no-project --python /usr/bin/python3 ../driver/measure.py counts 2>&1 | tee ../evidence/counter-run.log
+      - name: Run four alternating pairs without instrumentation
+        if: "!cancelled() && steps.builds.outcome == 'success'"
+        run: uv run --no-project --python /usr/bin/python3 ../driver/measure.py times 2>&1 | tee ../evidence/timing-run.log
+      - name: Compare responses and report totals
+        if: "!cancelled() && steps.builds.outcome == 'success'"
+        run: uv run --no-project --python /usr/bin/python3 ../driver/results.py ../evidence
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: plate-coverage-181-${{ github.run_attempt }}
+          path: evidence/
+          retention-days: 30
